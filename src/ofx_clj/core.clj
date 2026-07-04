@@ -1,6 +1,6 @@
 (ns ofx-clj.core
-  (:require [clojure.java.io :as io])
-  (:import [java.io FileInputStream StringReader]
+  (:require [clojure.string :as str])
+  (:import [java.io StringReader]
           [java.util Date]
           [com.webcohesion.ofx4j.io AggregateUnmarshaller]
           [com.webcohesion.ofx4j.domain.data MessageSetType ResponseEnvelope ResponseMessageSet]
@@ -9,7 +9,7 @@
            Currency Payee BalanceInfo]
           [com.webcohesion.ofx4j.domain.data.banking BankStatementResponseTransaction
            BankStatementResponse BankAccountDetails]
-          [com.webcohesion.ofx4j.domain.data.creditcard CreditCardAccountDetails 
+          [com.webcohesion.ofx4j.domain.data.creditcard CreditCardAccountDetails
            CreditCardResponseMessageSet CreditCardStatementResponseTransaction
            CreditCardStatementResponse]))
 
@@ -42,10 +42,10 @@
                      [key (list value lobj)]))))))
 
 (defn- read-file
-  "Read an OFX file using the OFX4J library.  Argument can be 
+  "Read an OFX file using the OFX4J library.  Argument can be
    anything that can be turned into a reader."
-  [ofx-file]
-  (with-open [data (io/reader ofx-file)]
+  [ofx-data]
+  (with-open [data (StringReader. ofx-data)]
     (.unmarshal (AggregateUnmarshaller. ResponseEnvelope) data)))
 
 (defn- parse-amount
@@ -53,10 +53,71 @@
   Returns nil if input string in nil."
   [amount]
   (if (nil? amount)
-    nil
-    (BigDecimal. (str amount))))
+	    nil
+	    (BigDecimal. (str amount))))
 
-;;; PARSE DATA ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+(defn- tag-value
+  [tag text]
+  (when-let [[_ value] (re-find (re-pattern (str "(?is)<" tag ">\\s*(.*?)\\s*(?:</" tag ">|(?=<[A-Z]+>|$))"))
+                                text)]
+    (str/trim value)))
+
+(defn- tagged-blocks
+  [tag end-tag text]
+  (map second
+       (re-seq (re-pattern (str "(?is)<" tag ">(.*?)(?=<" tag ">|</" end-tag ">|$)"))
+               text)))
+
+(defn- statement-blocks
+  [ofx-data]
+  (map second (re-seq #"(?is)<STMTRS>(.*?)(?:</STMTRS>|$)" ofx-data)))
+
+(defn- parse-balance-record
+  [balance]
+  {:name (tag-value "NAME" balance)
+   :description (tag-value "DESC" balance)
+   :balance-type (tag-value "BALTYPE" balance)
+   :value (parse-amount (tag-value "VALUE" balance))})
+
+(defn- parse-balance-list
+  [statement]
+  (when-let [[_ balance-list] (re-find #"(?is)<BALLIST>(.*?)(?:</BALLIST>|</STMTRS>|$)"
+                                       statement)]
+    (seq (map parse-balance-record (tagged-blocks "BAL" "BALLIST" balance-list)))))
+
+(defn- statement-balance-lists
+  [ofx-data]
+  (map parse-balance-list (statement-blocks ofx-data)))
+
+(defn- add-balance-list
+  [response balance-list]
+  (if (seq balance-list)
+    (-> response
+        (assoc-in [:message :balance-list] balance-list)
+        (assoc-in [:wrapped-message :balance-list] balance-list))
+    response))
+
+(defn- enrich-banking-message-set
+  [message-set balance-lists]
+  (if (= "banking" (:type message-set))
+    (let [[messages remaining]
+          (reduce (fn [[messages balances] response]
+                    [(conj messages (add-balance-list response (first balances)))
+                     (next balances)])
+                  [[] balance-lists]
+                  (:messages message-set))]
+      [(assoc message-set :messages messages) remaining])
+    [message-set balance-lists]))
+
+(defn- enrich-balance-lists
+  [data balance-lists]
+  (first (reduce (fn [[message-sets balances] message-set]
+                   (let [[enriched remaining] (enrich-banking-message-set message-set balances)]
+                     [(conj message-sets enriched) remaining]))
+                 [[] balance-lists]
+                 data)))
+
+
 (defmulti parse-data
   "Parse OFX data from an OFX4J unmarshalled object"
   class)
@@ -265,20 +326,10 @@
 (defn parse
   "Parse the given OFX file using the OFX4J parser."
   [source]
-  (map parse-data (.getMessageSets (read-file source))))
+  (let [ofx-data (slurp source)]
+    (-> (map parse-data (.getMessageSets (read-file ofx-data)))
+        (enrich-balance-lists (statement-balance-lists ofx-data)))))
 
 (defn parse-string
   [str]
-  (with-open [source (StringReader. str)]
-    (parse source)))
-
-
-(comment
-
-  ; get the entire OFX file as a map
-  (def data (parse "/home/heitor/dev/projects/ofx-clj/resources/sample.ofx"))
-
-  ; get all the banking messages from the map
-  (find-all-transactions data "banking")
-
-  )
+  (parse (StringReader. str)))

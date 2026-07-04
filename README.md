@@ -21,10 +21,21 @@ Use the wrapper in the following way:
 (ofx/find-all-transactions data "banking")
 ```
 
-Two sample OFX files are included in the "resources" directory.
+When a banking statement includes an OFX `<BALLIST>` block, the parsed
+statement map includes a `:balance-list` key:
+
+```clojure
+{:balance-list [{:name "RENDIMENTO LIQUIDO"
+                 :description "RENDIMENTO LIQUIDO NO PERIODO"
+                 :balance-type "NUMBER"
+                 :value 7.13M}]}
+```
+
+Sample OFX files used by the test suite are available under
+`test/fixtures/ofx`. They are not included in the library runtime resources.
 
 ## License
 
-Copyright (C) 2012 Himanshu Rathod
+Copyright (C) 2026 Heitor Carneiro
 
 Distributed under the Eclipse Public License, the same as Clojure.
