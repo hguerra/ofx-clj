@@ -8,3 +8,6 @@
 /.lein-deps-sum
 /target
 /.lein-repl-history
+*.iml
+.idea/
+.nrepl-port
