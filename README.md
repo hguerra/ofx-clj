@@ -1,6 +1,6 @@
 # ofx-clj
 
-A Clojure wrapper for the OFX4J library for parsing OFX documents.
+A small Clojure library for parsing OFX documents into Clojure data.
 
 ## Usage
 
